@@ -1,0 +1,8 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": { ".indexOn": ["expires"] },
+    "limits": { ".indexOn": ["expires"] }
+  }
+}

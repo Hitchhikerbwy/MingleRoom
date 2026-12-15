@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+const base=process.env.SMOKE_BASE_URL??'http://localhost:3000';
+async function client(){let cookie='';return async(path,body)=>{const res=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{...(cookie?{cookie}:{}),origin:base,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});if(res.headers.get('set-cookie'))cookie=res.headers.get('set-cookie').split(';')[0];return {status:res.status,data:await res.json()};};}
+const host=await client(),guest=await client(),outsider=await client();
+for(const c of [host,guest,outsider])assert.equal((await c('/api/session',{})).status,200);
+const created=await host('/api/rooms',{nickname:'API房主',mode:'live',context:{occasion:'orientation',familiarity:'strangers',atmosphere:'relaxed',playerCount:1}});assert.equal(created.status,201);const room=`/api/rooms/${created.data.id}`;
+assert.equal((await guest(room+'/join',{nickname:'API玩家'})).status,200);
+assert.equal((await outsider(room)).status,403);
+let view=(await host(room)).data;
+assert.equal(view.room.players.length,2);
+assert.equal((await guest(room+'/generate',{expectedVersion:view.room.version})).status,403);
+view=(await host(room+'/generate',{expectedVersion:view.room.version})).data;
+assert.equal(view.room.phase,'preview');assert.equal((await guest(room)).data.preview,null);
+view=(await host(room+'/start',{expectedVersion:view.room.version})).data;
+assert.equal(view.room.phase,'answering');
+assert.equal((await host(room+'/answers',{roundIndex:0,answer:{game:'mind_match',text:'API秘密答案'}})).status,200);
+const before=(await guest(room)).data;
+assert.equal(before.me.answer,null);assert.equal(before.room.result,null);assert.ok(!JSON.stringify(before).includes('API秘密答案'));
+assert.equal((await guest(room+'/answers',{roundIndex:0,answer:{game:'mind_match',text:'API秘密答案'}})).status,200);
+assert.equal((await guest(room+'/answers',{roundIndex:0,answer:{game:'mind_match',text:'重複'}})).status,409);
+view=(await host(room)).data;
+view=(await host(room+'/reveal',{expectedVersion:view.room.version})).data;
+assert.equal(view.room.result.groups[0].playerIds.length,2);
+assert.equal((await guest(room)).data.room.phase,'revealed');
+console.log('PASS: 3 isolated cookie sessions, live join/sync, host authorization, private answers, double-submit rejection and reveal.');
