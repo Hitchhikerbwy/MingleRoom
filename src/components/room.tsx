@@ -19,15 +19,16 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from '@/lib/api';
+import { FALLBACK_QUESTION_COUNT } from '@/domain/constants';
 import type { RevealResult, RoomView } from '@/domain/types';
 import { Avatar, Burst, LocalLabel, Logo } from './brand';
 
-import { nearby, roundTalk } from '@/domain/round-talk';
+import { roundTalk } from '@/domain/round-talk';
+import Image from 'next/image';
+import icebreakArt from '@/assets/icebreak.webp';
+import celebrateArt from '@/assets/celebrate.webp';
 
 export function Room({ id }: { id: string }) {
-  const [prediction, setPrediction] = useState<{ room: string; round: number; yes: boolean } | null>(
-    null,
-  );
   const [view, setView] = useState<RoomView | null>(null),
     [error, setError] = useState(''),
     [loadError, setLoadError] = useState(''),
@@ -150,8 +151,6 @@ export function Room({ id }: { id: string }) {
     index = room.roundIndex ?? 0;
   const talk =
     room.result && question ? roundTalk(question, room.result, room.players.length, room.source) : null;
-  const guess = prediction?.room === id && prediction.round === index ? prediction.yes : null;
-  const actual = room.result ? nearby(room.result, me.playerId) : null;
   const matches = view.history.filter(
     (h) => h.result.game === 'mind_match' && h.result.groups.some((g) => g.playerIds.length > 1),
   ).length;
@@ -285,7 +284,7 @@ export function Room({ id }: { id: string }) {
           )}
           {room.phase === 'lobby' && (
             <div className="panel lobby-card">
-              <span className="lobby-symbol">☻</span>
+              <Image className="room-art lobby-art" src={icebreakArt} alt="" priority unoptimized />
               <span className="eyebrow">GOOD COMPANY STARTS HERE.</span>
               <h1>{room.mode === 'demo' ? '暖身局，準備好了。' : '留個位置，等你朋友。'}</h1>
               <p>
@@ -306,6 +305,7 @@ export function Room({ id }: { id: string }) {
                   顯示加入 QR Code
                 </button>
               )}
+              {me.isHost && view.context.description && <div className="gathering-summary"><small>這次的聚會背景</small><p>{view.context.description}</p><span>僅房主可查看原文；選用 Gemini 才會傳送，不含網路搜尋。</span></div>}
               <div className="lobby-action">
                 {me.isHost ? (
                   <>
@@ -333,7 +333,7 @@ export function Room({ id }: { id: string }) {
                       {room.players.length < 2
                         ? '至少需要 2 人，建議 4～10 人一起玩。'
                         : view.generation?.available
-                          ? '依聚會情境出六題。免費額度用完時，可選備用題庫。'
+                          ? `${view.context.description?.trim() ? '依你提供的背景' : '依聚會設定'}出六題，不含網路搜尋。也可從備用題庫抽題。`
                           : '即時 AI 出題未開放，請選擇備用題庫。'}
                     </span>
                   </>
@@ -368,8 +368,9 @@ export function Room({ id }: { id: string }) {
                 <Sparkles size={14} />
                 {room.source === 'gemini'
                   ? `Gemini 情境生成 · ${room.modelId}`
-                  : '備用題庫 · 非即時 AI 生成'}
+                  : `備用題庫 · ${FALLBACK_QUESTION_COUNT} 題隨機抽選 · 非即時 AI 生成`}
               </span>
+              {me.isHost && <p className="generation-note">{room.source === 'gemini' ? '依聚會背景生成，未使用網路搜尋；請先確認題目適合這一桌。' : '依聚會場合隨機抽六題，不依文字背景改寫。可換一組，避開上一組題目。'}</p>}
               {view.preview && (
                 <div className="preview-list">
                   {view.preview.questions.map((q, i) => (
@@ -435,17 +436,13 @@ export function Room({ id }: { id: string }) {
                       </button>
                     )}
                   </div>
-                  {room.source === 'gemini' && (
-                    <button
-                      className="text-button fallback-button"
-                      disabled={busy}
-                      onClick={() =>
-                        action('generate', { expectedVersion: room.version, source: 'fallback' })
-                      }
-                    >
-                      改用備用題庫
-                    </button>
-                  )}
+                  <button
+                    className="text-button fallback-button"
+                    disabled={busy}
+                    onClick={() => action('generate', { expectedVersion: room.version, source: 'fallback' })}
+                  >
+                    {room.source === 'gemini' ? '改用備用題庫' : '換一組備用題目'}
+                  </button>
                 </>
               ) : (
                 <p className="waiting-note">
@@ -494,26 +491,7 @@ export function Room({ id }: { id: string }) {
                           ? `「${me.answer.text}」`
                           : `你的位置：${me.answer.value}`}
                       </p>
-                      <div className="guess-box">
-                        <small>揭曉前猜猜看 · 可跳過</small>
-                        <h3>
-                          {question.game === 'mind_match'
-                            ? '有人會跟你寫一樣嗎？'
-                            : '有人跟你相差 10 格以內嗎？'}
-                        </h3>
-                        <div>
-                          {[true, false].map((yes) => (
-                            <button
-                              key={String(yes)}
-                              type="button"
-                              aria-pressed={guess === yes}
-                              onClick={() => setPrediction({ room: id, round: index, yes })}
-                            >
-                              {yes ? '我猜有' : '我猜沒有'}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                      <p>等大家送出後，一起揭曉。</p>
                     </div>
                   ) : (
                     <form
@@ -604,23 +582,6 @@ export function Room({ id }: { id: string }) {
                       {room.submittedCount} / {room.players.length} 人作答
                     </span>
                     <h2>{talk?.headline}</h2>
-                    {guess !== null && (
-                      <div className="guess-result">
-                        {actual === null
-                          ? '只有一份回答，這次先不算。'
-                          : actual === guess
-                            ? '猜中了！'
-                            : '跟你猜的不一樣！'}
-                        {actual !== null &&
-                          (question.game === 'mind_match'
-                            ? actual
-                              ? ' 有人跟你寫了一樣的答案。'
-                              : ' 只有你寫了這個答案。'
-                            : actual
-                              ? ' 有人跟你相差 10 格以內。'
-                              : ' 其他人跟你都差超過 10 格。')}
-                      </div>
-                    )}
                   </div>
                   <Results result={room.result} view={view} />
                   <div className="follow-up">
@@ -674,9 +635,7 @@ export function Room({ id }: { id: string }) {
           )}
           {room.phase === 'finished' && (
             <div className="panel finish-card">
-              <span className="finish-star">
-                <Burst />
-              </span>
+              <Image className="room-art finish-art" src={celebrateArt} alt="" unoptimized />
               <span className="eyebrow">SAME ROOM. A LITTLE CLOSER.</span>
               <h1>
                 破冰結束，
@@ -795,7 +754,11 @@ function Results({ result, view }: { result: RevealResult; view: RoomView }) {
     return (
       <div className="match-groups">
         {result.groups.map((g, i) => (
-          <div key={i} className={`match-group ${g.playerIds.length > 1 ? 'matched' : ''}`}>
+          <div
+            key={i}
+            className={`match-group ${g.playerIds.length > 1 ? 'matched' : ''}`}
+            style={{ '--i': i } as React.CSSProperties}
+          >
             <div className="match-title">
               <h3>{g.label}</h3>
               <span>{g.playerIds.length > 1 ? `${g.playerIds.length} 人默契同步` : '獨特的靈感'}</span>
@@ -829,11 +792,11 @@ function Results({ result, view }: { result: RevealResult; view: RoomView }) {
         </span>
       </div>
       <div className="spectrum-player-rows">
-        {result.positions.map((p) => {
+        {result.positions.map((p, rowIndex) => {
           const index = players.findIndex((player) => player.id === p.playerId);
           const player = players[index];
           return (
-            <div className="spectrum-player-row" key={p.playerId}>
+            <div className="spectrum-player-row" key={p.playerId} style={{ '--i': rowIndex } as React.CSSProperties}>
               <span>
                 <Avatar name={player?.nickname ?? '?'} index={index} small />
                 {player?.nickname}

@@ -22,10 +22,12 @@ test('six demo rounds complete, with explicit simulated players and fallback sou
 });
 test('players cannot read unrevealed answers, future questions or another player submission',()=>{
  const {service,id}=setup('live');service.join(id,'guest','玩家');service.generate(id,'host',service.view(id,'host').room.version);
+ const futureQuestions=service.view(id,'host').preview!.questions.slice(1);
  assert.equal(service.view(id,'guest').preview,null);service.start(id,'host',service.view(id,'host').room.version);
  service.submit(id,'host',0,{game:'mind_match',text:'秘密火鍋'});
  const guest=service.view(id,'guest');assert.equal(guest.me.answer,null);assert.equal(guest.room.result,null);assert.equal(guest.history.length,0);assert.equal(guest.preview,null);
- assert.ok(!JSON.stringify(guest).includes('秘密火鍋'));assert.ok(!JSON.stringify(guest).includes('假期'));
+ assert.ok(!JSON.stringify(guest).includes('秘密火鍋'));
+ for(const q of futureQuestions) assert.ok(!JSON.stringify(guest).includes(q.question));
  assert.equal(service.view(id,'host').me.answer?.game,'mind_match');assert.throws(()=>service.view(id,'outsider'),/先加入/);
 });
 test('only host controls lifecycle; snapshots cannot mutate stored state',()=>{

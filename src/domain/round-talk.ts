@@ -1,17 +1,5 @@
 import type { Question, RevealResult, QuestionSource } from './types';
 
-// Only evaluate against a revealed result. A lone answer can't settle a prediction.
-export function nearby(result: RevealResult, me: string): boolean | null {
-  if (result.game === 'mind_match') {
-    const mine = result.groups.find((g) => g.playerIds.includes(me));
-    if (!mine || (result.groups.length === 1 && mine.playerIds.length === 1)) return null;
-    return mine.playerIds.length > 1;
-  }
-  const mine = result.positions.find((p) => p.playerId === me);
-  if (!mine || result.positions.length < 2) return null;
-  return result.positions.some((p) => p.playerId !== me && Math.abs(p.value - mine.value) <= 10);
-}
-
 export function roundTalk(
   question: Question,
   result: RevealResult,
@@ -73,5 +61,5 @@ export function roundTalk(
   const general = matches.length
     ? '選到一樣答案的人，腦中想的是同一個畫面嗎？'
     : '挑一個你沒想到的答案，問問對方是怎麼想到的。';
-  return { headline, prompt: source === 'fallback' ? (prompts[question.id] ?? general) : general };
+  return { headline, prompt: source === 'fallback' ? (question.followUp ?? prompts[question.id] ?? general) : general };
 }

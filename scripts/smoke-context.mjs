@@ -1,0 +1,83 @@
+// Targeted UI/API check. Add --gemini for exactly one real, quota-consuming generation.
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { chromium, devices } from '@playwright/test';
+const base=process.env.MINGLE_BASE_URL || 'https://mingleroom-tw-26b7.vercel.app';
+const useGemini=process.argv.includes('--gemini');
+const description='我們是北科學生，和剛認識的社團朋友聚餐，正在等餐，想互相認識。';
+const browser=await chromium.launch({channel:'chrome',headless:true});
+try {
+ const demo=await browser.newContext({...devices['iPhone 14'],deviceScaleFactor:1,locale:'zh-TW'});
+ const page=await demo.newPage();page.setDefaultTimeout(45000);
+ const click=(p,name)=>p.getByRole('button',{name,exact:true}).click();
+ const roomView=async p=>(await p.request.get(base+'/api/rooms/'+p.url().split('/').at(-1))).json();
+ const fits=async p=>assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await page.goto(base);
+ await click(page,'先自己玩玩看');
+ await page.locator('#gathering-description').fill(description);
+ assert.equal(await page.locator('#gathering-description').getAttribute('maxlength'),'240');
+ await page.screenshot({path:'/private/tmp/mingle-context-form.png'});
+ await click(page,'開始暖身');
+ await page.getByText(description,{exact:true}).waitFor();
+ await click(page,'先用備用題庫');
+ await page.getByText(/48 題隨機抽選/).waitFor();
+ const first=(await roomView(page)).preview;
+ const nextResponse=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/generate')&&r.request().method()==='POST');
+ await click(page,'換一組備用題目');
+ assert.equal((await nextResponse).status(),200);
+ const second=(await roomView(page)).preview;
+ assert.equal(second.questions.some(q=>first.questions.some(old=>old.id===q.id)),false);
+ await fits(page);
+ await click(page,'人到齊了，開始玩');
+ for(let i=0;i<6;i++) {
+  const q=second.questions[i];
+  if(q.game==='mind_match') await page.locator('#answer').fill(second.demoAnswers[q.id][0]);
+  else await page.locator('#spectrum-answer').fill('75');
+  await click(page,'鎖定我的答案');
+  await page.getByText('等大家送出後，一起揭曉。').waitFor();
+  assert.equal(await page.getByRole('button',{name:/我猜有|我猜沒有/}).count(),0);
+  await click(page,'一起揭曉');
+  await page.getByText('聊聊看 · 自由分享').waitFor();
+  if(q.game==='mind_match') await page.getByText(q.followUp,{exact:true}).waitFor();
+  await fits(page);
+  await click(page,i===5?'看看這一局':'下一張話題');
+ }
+ await page.getByText('再開一場好話題').waitFor();
+ console.log('PASS 48-card UI, background input, nonoverlapping replacement, six demo rounds and matched follow-ups (mobile Chrome simulation).');
+ await demo.close();
+ const hostContext=await browser.newContext({...devices['iPhone 14'],deviceScaleFactor:1,locale:'zh-TW'});
+ const host=await hostContext.newPage();host.setDefaultTimeout(45000);
+ await host.goto(base);await click(host,'開一間破冰房');
+ await host.locator('#nickname').fill('情境測試房主');
+ await host.locator('#gathering-description').fill(description);
+ await click(host,'建立房間');await host.waitForURL('**/room/*');
+ const id=host.url().split('/').at(-1);
+ const guestContext=await browser.newContext();const guest=await guestContext.newPage();
+ await guest.goto(base);
+ assert.equal((await guest.request.post(base+'/api/session',{data:{}})).status(),200);
+ assert.equal((await guest.request.post(base+'/api/rooms/'+id+'/join',{data:{nickname:'情境測試玩家'}})).status(),200);
+ const guestView=async()=>(await guest.request.get(base+'/api/rooms/'+id)).json();
+ assert.ok(!JSON.stringify(await guestView()).includes(description));
+ assert.equal((await guestView()).preview,null);
+ console.log('PASS production: a second independent player does not receive raw Host background or preview.');
+ if(useGemini) {
+  const responsePromise=host.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/generate')&&r.request().method()==='POST');
+  await click(host,'用 Gemini 準備話題');
+  const response=await responsePromise;const result=await response.json();
+  if(response.status()!==200) throw new Error('One Gemini attempt stopped: HTTP '+response.status()+' '+(result.error??''));
+  assert.equal(result.preview?.source,'gemini');
+  assert.equal(result.preview?.questions.length,6);
+  assert.equal(result.preview?.promptVersion,'mingle-v2.0');
+  assert.ok(result.generationTrace.prompt.includes(description));
+  assert.equal(result.preview.prompt,result.generationTrace.prompt);
+  assert.ok(!JSON.stringify(await guestView()).includes(description));
+  assert.equal((await guestView()).generationTrace,null);
+  await host.locator('.preview-list').waitFor();await fits(host);
+  await host.screenshot({path:'/private/tmp/mingle-context-preview.png',fullPage:true});
+  await mkdir('evidence/prompts',{recursive:true});
+  const record={time:new Date().toISOString(),source:'Production Host preview: actual Prompt and validated pack; not raw Gemini transport output',context:{description},generationTrace:result.generationTrace,pack:result.preview};
+  await writeFile('evidence/prompts/20261215_context_v2_production.json',JSON.stringify(record,null,2)+'\n',{mode:0o600});
+  console.log('PASS one real Gemini generation, v2 Prompt includes supplied background; six validated questions saved without credentials.');
+  for(const q of result.preview.questions) console.log(q.game+': '+q.question);
+ }
+} finally {await browser.close();}

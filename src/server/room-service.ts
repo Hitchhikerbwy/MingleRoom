@@ -129,7 +129,10 @@ export class RoomService {
         isHost,
         answer: index === null ? null : (room.private.submissions[index]?.[playerId] ?? null),
       },
-      context: room.context,
+      context: isHost ? room.context : {
+        occasion: room.context.occasion, familiarity: room.context.familiarity,
+        atmosphere: room.context.atmosphere, playerCount: room.context.playerCount,
+      },
       preview: isHost && room.public.phase === 'preview' ? room.private.pack : null,
       history: room.history,
     });
@@ -139,7 +142,7 @@ export class RoomService {
     this.host(room, uid, version);
     if (!['lobby', 'preview'].includes(room.public.phase)) throw new GameError('目前無法準備題目。');
     if (room.public.players.length < 2) throw new GameError('至少需要 2 人，建議 4～10 人一起玩。');
-    room.private.pack = fallbackPack(room.context);
+    room.private.pack = fallbackPack(room.context, { excludeIds: room.private.pack?.questions.map(q => q.id) });
     room.public.modelId = null;
     room.public.generationError = null;
     room.public.source = 'fallback';

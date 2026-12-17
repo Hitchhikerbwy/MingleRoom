@@ -9,9 +9,10 @@ export interface GatheringContext {
   familiarity: "strangers" | "acquaintances" | "friends";
   atmosphere: "relaxed" | "lively";
   playerCount: number;
+  description?: string; // Host-provided context; never include identity/answers automatically.
 }
 interface QuestionBase { id: string; question: string; }
-export interface MindMatchQuestion extends QuestionBase { game: "mind_match"; }
+export interface MindMatchQuestion extends QuestionBase { game: "mind_match"; followUp?: string; }
 export interface SpectrumQuestion extends QuestionBase {
   game: "spectrum";
   leftLabel: string;
@@ -27,6 +28,7 @@ export interface QuestionPack {
   promptVersion: string;
   generatedAt: string;
   demoAnswers?: Record<string, string[]>;
+  prompt?: string; // Actual model instructions + context, in Host-only preview.
 }
 export interface PublicPlayer { id: string; nickname: string; simulated: boolean; }
 export type Answer =

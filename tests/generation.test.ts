@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_MODEL, generateGeminiPack, generationPrompt, parseGeneratedPack, type GenerationEvidence } from '../src/server/generation';
+import { DEFAULT_MODEL, generateGeminiPack, generationPrompt, parseGeneratedPack, type GenerationEvidence, GENERATION_SYSTEM_INSTRUCTION, generationContext } from '../src/server/generation';
 import { MemoryRepository, RoomService } from '../src/server/room-service';
 import { GameError } from '../src/domain/game';
 import type { GatheringContext, QuestionPack } from '../src/domain/types';
@@ -19,12 +19,15 @@ test('prompt changes with context and never needs player names or answers',()=>{
 });
 test('Gemini transport uses header key, bounded output, and saves only sanitized evidence',async()=>{
  const evidence:GenerationEvidence[]=[];let sent='';const secret='TEST_SECRET_NEVER_LOG';
- const pack=await generateGeminiPack(context,{apiKey:secret,modelId:DEFAULT_MODEL,fetcher:async(input,init)=>{
+ const background={...context,description:'北科社團新朋友聚餐等餐，想互相認識'};
+ const pack=await generateGeminiPack(background,{apiKey:secret,modelId:DEFAULT_MODEL,fetcher:async(input,init)=>{
   assert.ok(!String(input).includes(secret));assert.equal((init?.headers as Record<string,string>)['x-goog-api-key'],secret);
   sent=String(init?.body);const body=JSON.parse(sent);assert.equal(body.generationConfig.responseMimeType,'application/json');assert.equal(body.generationConfig.maxOutputTokens,4096);
+  assert.equal(body.systemInstruction.parts[0].text,GENERATION_SYSTEM_INSTRUCTION);
+  assert.equal(body.contents[0].parts[0].text,generationContext(background));assert.equal(body.tools,undefined);
   return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(valid)}]}}]});
  },saveEvidence:async e=>{evidence.push(e);}});
- assert.equal(pack.source,'gemini');assert.ok(!sent.includes(secret));assert.equal(evidence[0].status,'success');assert.ok(!JSON.stringify(evidence).includes(secret));
+ assert.equal(pack.source,'gemini');assert.ok(!sent.includes(secret));assert.equal(evidence[0].status,'success');assert.equal(pack.prompt,generationPrompt(background));assert.ok(!JSON.stringify(evidence).includes(secret));
 });
 test('429 is clear, does not retry or silently switch to fallback, and saves no raw API error',async()=>{
  let calls=0;const records:GenerationEvidence[]=[];

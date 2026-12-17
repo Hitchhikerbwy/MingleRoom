@@ -5,7 +5,7 @@ import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { MemoryRepository, RoomService } from './room-service';
 import { generationSettings, generateQuestions } from './gemini';
-import { generationPrompt } from './generation';
+import { generationPrompt, PROMPT_VERSION } from './generation';
 import { GameError } from '../domain/game';
 
 const globalLocal = globalThis as unknown as {
@@ -93,7 +93,7 @@ export async function roomResponse(id: string, uid: string) {
     generationTrace:
       view.preview?.source === 'gemini'
         ? {
-            prompt: generationPrompt(view.context),
+            prompt: view.preview.prompt ?? (view.preview.promptVersion === PROMPT_VERSION ? generationPrompt(view.context) : '此舊版題包未保留原始 Prompt，請參考當時的生成紀錄。'),
             promptVersion: view.preview.promptVersion,
             generatedAt: view.preview.generatedAt,
           }
