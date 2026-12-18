@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_MODEL, generateGeminiPack, generationPrompt, parseGeneratedPack, type GenerationEvidence, GENERATION_SYSTEM_INSTRUCTION, generationContext } from '../src/server/generation';
+import { DEFAULT_MODEL, BACKUP_MODEL, QuotaError, generateGeminiPack, generationPrompt, parseGeneratedPack, type GenerationEvidence, GENERATION_SYSTEM_INSTRUCTION, generationContext } from '../src/server/generation';
 import { MemoryRepository, RoomService } from '../src/server/room-service';
 import { GameError } from '../src/domain/game';
 import type { GatheringContext, QuestionPack } from '../src/domain/types';
@@ -29,10 +29,27 @@ test('Gemini transport uses header key, bounded output, and saves only sanitized
  },saveEvidence:async e=>{evidence.push(e);}});
  assert.equal(pack.source,'gemini');assert.ok(!sent.includes(secret));assert.equal(evidence[0].status,'success');assert.equal(pack.prompt,generationPrompt(background));assert.ok(!JSON.stringify(evidence).includes(secret));
 });
-test('429 is clear, does not retry or silently switch to fallback, and saves no raw API error',async()=>{
+test('429 never retries the same model, tries the backup once, and tells daily quota from rate limit',async()=>{
+ let urls:string[]=[];const records:GenerationEvidence[]=[];
+ const daily=()=>Response.json({error:{message:'SECRET',details:[{'@type':'type.googleapis.com/google.rpc.QuotaFailure',violations:[{quotaId:'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}]}]}},{status:429});
+ await assert.rejects(generateGeminiPack(context,{apiKey:'SECRET',modelId:DEFAULT_MODEL,fetcher:async input=>{urls.push(String(input));return daily();},saveEvidence:async e=>{records.push(e);}}),(e:unknown)=>e instanceof QuotaError&&e.daily&&/不會產生任何費用/.test(e.message));
+ assert.equal(urls.length,2);assert.ok(urls[0].includes(DEFAULT_MODEL)&&urls[1].includes(BACKUP_MODEL));
+ assert.equal(records[0].errorCode,'HTTP_429');assert.equal(records[0].rawOutput,null);assert.ok(!JSON.stringify(records).includes('SECRET'));
+ urls=[];
+ await assert.rejects(generateGeminiPack(context,{apiKey:'SECRET',modelId:DEFAULT_MODEL,fetcher:async input=>{urls.push(String(input));return Response.json({error:{message:'x'}},{status:429});}}),(e:unknown)=>e instanceof QuotaError&&!e.daily);
+ assert.equal(urls.length,2);
+ urls=[];
+ const ok=await generateGeminiPack(context,{apiKey:'SECRET',modelId:DEFAULT_MODEL,fetcher:async input=>{urls.push(String(input));return urls.length===1?daily():Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(valid)}]}}]});}});
+ assert.equal(ok.modelId,BACKUP_MODEL);
+});
+test('transient Gemini overload (503) retries once, then uses the fixed backup model and records it',async()=>{
+ const models:string[]=[];
+ const ok=Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(valid)}]}}]});
+ const pack=await generateGeminiPack(context,{apiKey:'SECRET',modelId:DEFAULT_MODEL,retryDelaysMs:[1,1],fetcher:async input=>{models.push(String(input));return models.length<3?Response.json({error:{status:'UNAVAILABLE'}},{status:503}):ok;}});
+ assert.equal(pack.source,'gemini');assert.equal(models.length,3);assert.ok(models[0].includes(DEFAULT_MODEL)&&models[1].includes(DEFAULT_MODEL)&&models[2].includes(BACKUP_MODEL));assert.equal(pack.modelId,BACKUP_MODEL);
  let calls=0;const records:GenerationEvidence[]=[];
- await assert.rejects(generateGeminiPack(context,{apiKey:'SECRET',modelId:DEFAULT_MODEL,fetcher:async()=>{calls++;return Response.json({error:{message:'SECRET'}},{status:429});},saveEvidence:async e=>{records.push(e);}}),/額度/);
- assert.equal(calls,1);assert.equal(records[0].errorCode,'HTTP_429');assert.equal(records[0].rawOutput,null);assert.ok(!JSON.stringify(records).includes('SECRET'));
+ await assert.rejects(generateGeminiPack(context,{apiKey:'SECRET',modelId:DEFAULT_MODEL,retryDelaysMs:[1,1],fetcher:async()=>{calls++;return Response.json({error:{message:'SECRET'}},{status:503});},saveEvidence:async e=>{records.push(e);}}),/忙碌/);
+ assert.equal(calls,3);assert.equal(records[0].errorCode,'HTTP_503');assert.equal(records[0].modelId,BACKUP_MODEL);assert.ok(!JSON.stringify(records).includes('SECRET'));
 });
 test('malformed and incomplete output is rejected before becoming a question pack',async()=>{
  for(const candidate of [{finishReason:'STOP',content:{parts:[{text:'not json'}]}},{finishReason:'MAX_TOKENS',content:{parts:[{text:JSON.stringify(valid)}]}}]){

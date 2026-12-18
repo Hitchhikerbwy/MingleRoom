@@ -41,18 +41,31 @@ test('cloud deployment blocks a standalone key without verified configuration', 
   }
 });
 
-import { claim, quotaDay } from '../src/server/quota';
+import { claim, claimRefusal, DAILY_LIMIT, quotaDay, resetTime, STALE_PENDING_MS } from '../src/server/quota';
 import { checkOwner } from '../src/server/free-only';
-test('site quota serializes rooms, locks on 429 or 20 attempts and rolls at Pacific midnight', () => {
+test('site quota serializes rooms, caps the day, unlocks stale requests and rolls at Pacific midnight', () => {
   const now = Date.parse('2026-12-15T08:00:00Z');
   assert.notEqual(quotaDay(now - 1), quotaDay(now));
-  const day = { count: 19, expires: now + 10000 };
+  const day = { count: DAILY_LIMIT - 1, expires: now + 10000 };
   const last = claim(day, 'a', now);
-  assert.equal(last?.count, 20);
-  assert.equal(claim({ ...day, pending: 'a' }, 'b', now), undefined);
+  assert.equal(last?.count, DAILY_LIMIT);
+  assert.equal(claim({ ...day, pending: 'a', pendingAt: now - 5000 }, 'b', now), undefined);
+  assert.equal(claim({ ...day, pending: 'a', pendingAt: now - STALE_PENDING_MS - 1 }, 'b', now)?.pending, 'b');
+  assert.equal(claim({ ...day, pending: 'a' }, 'b', now)?.pending, 'b');
   assert.equal(claim({ ...day, stopped: true }, 'b', now), undefined);
-  assert.equal(claim({ ...day, count: 20 }, 'b', now), undefined);
+  assert.equal(claim({ ...day, pausedUntil: now + 30000 }, 'b', now), undefined);
+  assert.equal(claim({ ...day, pausedUntil: now - 1 }, 'b', now)?.count, DAILY_LIMIT);
+  assert.equal(claim({ ...day, count: DAILY_LIMIT }, 'b', now), undefined);
   assert.equal(claim(null, 'b', now)?.count, 1);
+});
+test('quota refusals explain the reason and when Gemini comes back', () => {
+  const now = Date.parse('2026-12-19T03:00:00Z'); // 12/19 11:00 Taipei, 12/18 19:00 Pacific
+  assert.equal(resetTime(now), '12/19 16:00');
+  assert.match(claimRefusal({ count: DAILY_LIMIT, expires: 0 }, now).message, /每日 200 次.*12\/19 16:00.*備用題庫/);
+  assert.match(claimRefusal({ count: 3, expires: 0, stopped: true }, now).message, /Google.*不會產生任何費用.*12\/19 16:00/);
+  assert.match(claimRefusal({ count: 3, expires: 0, pending: 'x', pendingAt: now }, now).message, /另一間房正在.*也可以改用備用題庫/);
+  assert.match(claimRefusal({ count: 3, expires: 0, pausedUntil: now + 30000 }, now).message, /30 秒後/);
+  assert.equal(claimRefusal({ count: 3, expires: 0 }, now).status, 429);
 });
 test('only a fresh unlinked billing result for the bound owner passes', async (t) => {
   let data = { projectId: 'other', billingEnabled: false };

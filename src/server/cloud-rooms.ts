@@ -1,6 +1,7 @@
 import 'server-only';
 import { GameError } from '../domain/game';
-import { claim, quotaDay } from './quota';
+import { claim, claimRefusal, MINUTE_PAUSE_MS, quotaDay } from './quota';
+import { QuotaError } from './generation';
 import { db, limit } from './firebase';
 import { MemoryRepository, RoomService, type RecordRoom } from './room-service';
 import { generateQuestions } from './gemini';
@@ -100,28 +101,33 @@ export async function generateCloud(id: string, uid: string, version: number) {
   const { context, requestId } = await change(id, (s) => s.reserve(id, uid, version));
   let pack;
   try {
-    await limit('ai_' + uid, 3);
-    await limit('generations', 6);
+    const perMinute = (message: string) => (error: unknown) => {
+      throw error instanceof GameError && error.status === 429 ? new GameError(message, 429) : error;
+    };
+    await limit('ai_' + uid, 3).catch(perMinute('你一分鐘內最多出題 3 次，請約 1 分鐘後再按，或改用備用題庫。'));
+    await limit('generations', 6).catch(perMinute('全站這一分鐘的 AI 出題已滿 6 次，請約 1 分鐘後再按，或改用備用題庫。'));
     const now = Date.now();
     const budget = db().ref('limits/gemini_day_' + quotaDay(now));
     const slot = await budget.transaction(day => claim(day, requestId, now));
-    const exhausted = new GameError('今日免費出題已暫停，請選備用題庫。美西時間午夜重置。', 429);
-    if (!slot.committed) {
-      if (slot.snapshot.val()?.pending)
-        throw new GameError('另一間房正在出題，請稍後再試或選備用題庫。', 429);
-      throw exhausted;
-    }
-    let stopped = false;
+    if (!slot.committed) throw claimRefusal(slot.snapshot.val(), Date.now());
+    let quota: QuotaError | undefined;
     try {
       pack = await generateQuestions(context, requestId);
     } catch (error) {
-      stopped = error instanceof GameError && error.status === 429;
-      throw stopped ? exhausted : error;
+      if (error instanceof QuotaError) {
+        quota = error;
+        if (error.daily) throw claimRefusal({ count: 0, expires: 0, stopped: true }, Date.now());
+      }
+      throw error;
     } finally {
+      // Google's daily quota stops Gemini until Pacific midnight; a per-minute limit pauses one minute.
       await budget.transaction(day => {
         if (day === null) return null;
         if (day.pending !== requestId) return;
-        return { count: day.count, expires: day.expires, stopped };
+        return {
+          count: day.count, expires: day.expires, stopped: Boolean(quota?.daily),
+          ...(quota && !quota.daily ? { pausedUntil: Date.now() + MINUTE_PAUSE_MS } : {}),
+        };
       });
     }
   } catch (error) {
